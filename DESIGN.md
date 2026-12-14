@@ -233,7 +233,7 @@ mason-compiled nvim formatters — run correctly).
 **Build steps (Dockerfile):**
 
 1. Create user `mnj` with uid/gid **1000**, home `/home/mnj`, login shell `bash`.
-2. System packages: `git jq gh libnotify` + nvim (latest upstream release, not Fedora's package) + build basics + fuse-overlayfs
+2. System packages: `git jq gh libnotify tmux` + nvim (latest upstream release, not Fedora's package) + build basics + fuse-overlayfs
    (for rootless docker) + network tools (ping, dig/nslookup, ip/ss, traceroute,
    mtr, nmap, nc, tcpdump, socat, whois, wget, telnet, lsof). No real `acli`: the
    image ships a shim that runs the host's (§9).
@@ -750,7 +750,7 @@ cage). So:
   `notify.sh` sends it one JSON line, `{"summary": …, "body": …}`, when that socket
   exists, and falls back to a plain `notify-send` over the filtered bus otherwise.
 - The broker posts the notification on the host with `notify-send --action=default=Focus
---wait` and, on a click, focuses the compositor window whose pid is the wrapper's (which
+  --wait` and, on a click, focuses the compositor window whose pid is the wrapper's (which
   `exec`s into podman) or one of its ancestors — the terminal the session was launched
   from. It resolves the window per notification, so launches pay nothing for it.
   Compositors: umbriel (`UMBRIEL_SOCKET`) and niri (`NIRI_SOCKET`); elsewhere, or when no
@@ -860,7 +860,7 @@ running as one window on the host desktop.
   (`etc/cage-display` → `/usr/local/bin`). Requests are bare `START`, `STOP`, `STATUS` —
   nothing from the cage reaches the command line, which is fixed:
   `weston --no-config --backend=wayland --shell=kiosk-shell.so --socket=wayland-0
---width=1280 --height=900 --idle-time=0`.
+  --width=1280 --height=900 --idle-time=0`.
 - **Socket placement:** Weston creates its socket in `$XDG_RUNTIME_DIR`, so the broker runs
   it with `XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR/agent-cage/display-<pid>/` (0700, created by the
   wrapper) and reaches the host compositor by absolute `WAYLAND_DISPLAY` path; `DISPLAY` is

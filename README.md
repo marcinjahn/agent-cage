@@ -115,7 +115,7 @@ lingering: `sudo loginctl enable-linger $USER`.
 
 - **Image** (`Dockerfile`): Fedora 43 + .NET 10 & 9, node via `fnm`, Python, Ruby, Rust (rustup), Java (OpenJDK 25 LTS + Maven),
   formatters (csharpier/prettier/stylua/eslint/rustfmt),
-  `jj`/`git`/`gh`/`acli`/`just`/`jq`/`yq`/`difft`/`ctx7`/`cf`/`pnpm`/`bun`/`terraform`/`tofu`, ImageMagick (`magick`), `sqlite3`, `redis-cli`, `shellcheck`, docker CLI,
+  `jj`/`git`/`gh`/`acli`/`just`/`jq`/`yq`/`difft`/`ctx7`/`cf`/`pnpm`/`bun`/`terraform`/`tofu`, ImageMagick (`magick`), `sqlite3`, `redis-cli`, `shellcheck`, `tmux`, docker CLI,
   `kubectl` and `helm` (read-only cluster access only — see below), `cpak`, mitmproxy (`mitmdump`), the Playwright CLI (with Google Chrome, Firefox and chromium-headless-shell), Claude Code,
   and the GitHub Copilot CLI. Built daily and pushed to GHCR.
 - **Wrappers** (`bin/`): `claude-cage` and `cage` share `_cage-lib.sh`, which assembles all
