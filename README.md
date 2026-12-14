@@ -40,6 +40,10 @@ and rationale.
   it the cage starts with notifications disabled.
 - **`acli`** and **`bwrap`** (`bubblewrap`) on the host for acli in the cage: the cage's
   `acli` runs the host's, sandboxed, with your host login (`DESIGN.md` §9). Log in on the host.
+- Optional: for the Cloudflare CLI (`cf`) in the cage, sign in with
+  `cf auth login --no-use-keyring`, on the host or in a cage. The login lives in
+  `~/.config/cloudflare`, shared by both; the cage can't read one kept in the host keyring
+  (`DESIGN.md` §7).
 - Optional: **`weston`** (`sudo dnf install weston`) for headed browsers. With it installed
   and a Wayland desktop session, the agent can run `cage-display start` to open a nested
   Weston window on your desktop and show a browser in it (e.g. for an SSO sign-in you
@@ -111,7 +115,7 @@ lingering: `sudo loginctl enable-linger $USER`.
 
 - **Image** (`Dockerfile`): Fedora 43 + .NET 10 & 9, node via `fnm`, Python, Ruby, Rust (rustup), Java (OpenJDK 25 LTS + Maven),
   formatters (csharpier/prettier/stylua/eslint/rustfmt),
-  `jj`/`git`/`gh`/`acli`/`just`/`jq`/`yq`/`difft`/`ctx7`/`pnpm`/`bun`/`terraform`/`tofu`, ImageMagick (`magick`), `sqlite3`, `redis-cli`, `shellcheck`, docker CLI,
+  `jj`/`git`/`gh`/`acli`/`just`/`jq`/`yq`/`difft`/`ctx7`/`cf`/`pnpm`/`bun`/`terraform`/`tofu`, ImageMagick (`magick`), `sqlite3`, `redis-cli`, `shellcheck`, docker CLI,
   `kubectl` and `helm` (read-only cluster access only — see below), `cpak`, mitmproxy (`mitmdump`), the Playwright CLI (with Google Chrome, Firefox and chromium-headless-shell), Claude Code,
   and the GitHub Copilot CLI. Built daily and pushed to GHCR.
 - **Wrappers** (`bin/`): `claude-cage` and `cage` share `_cage-lib.sh`, which assembles all

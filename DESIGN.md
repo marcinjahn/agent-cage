@@ -126,7 +126,7 @@ ACPI/SCSI info, and the uid's own key descriptions in `/proc/keys`. The `/sys` m
 stay in place, because cpak doesn't need them lifted.
 
 **Accepted risk — secret exfiltration (not mitigated for now):** the cage mounts
-credentials (docker/npm/nuget/.NET user secrets/gh, and the Claude token in
+credentials (docker/npm/nuget/.NET user secrets/gh/Cloudflare, and the Claude token in
 `~/.claude/.credentials.json`) readable by a full-permissions agent, with **open network
 egress** (§10). The cage prevents _destruction_ of host data but does **not** prevent an
 injected prompt from _reading those secrets and sending them out_. Accepted deliberately
@@ -259,7 +259,9 @@ mason-compiled nvim formatters — run correctly).
    layer, not the cage volume). No token is baked: the wrapper forwards the host GitHub
    token as `GH_TOKEN` at runtime (§7). Likewise install the **Context7 CLI** (`ctx7` npm
    global, into a dedicated `/opt/ctx7` image-layer prefix); its OAuth tokens are not baked
-   but bind-mounted from the host (§7). Likewise install the **Playwright CLI**
+   but bind-mounted from the host (§7). Likewise install the **Cloudflare CLI** (`cf` npm
+   global, into a dedicated `/opt/cf` image-layer prefix); its login is shared with the host
+   through the `~/.config/cloudflare` mount (§7). Likewise install the **Playwright CLI**
    (`@playwright/cli` npm global, into a dedicated `/opt/playwright` image-layer prefix) for
    the `playwright-cli` browser-automation skill. The skill's daemon launches the branded
    `chrome` channel by default, so install **Google Chrome** from Google's RPM repo (it pulls
@@ -423,6 +425,7 @@ Key points:
 | `~/.cache/pnpm`                                  | same                         | **rw** | pnpm metadata cache                                                      |
 | `~/.config/gh`                                   | same                         | ro     | gh auth (also enables GitHub https push — §7 VCS note)                   |
 | `~/.context7/credentials.json`                   | same (file)                  | ro     | Context7 CLI (`ctx7`) OAuth tokens                                       |
+| `~/.config/cloudflare`                           | same                         | **rw** | Cloudflare CLI (`cf`) login + profiles, shared with the host (below)     |
 | `<repo>/etc/cage-claude.md`                      | `/etc/claude-code/CLAUDE.md` | ro     | cage-only agent instructions (managed CLAUDE.md, §8)                     |
 | `$XDG_RUNTIME_DIR/agent-cage/dbus-<pid>.sock`    | `/run/cage/bus`              | ro     | filtered session bus, Notifications only (§9; outside the runtime tmpfs) |
 | `$XDG_RUNTIME_DIR/agent-cage/notify-<pid>.sock`  | `/run/cage/notify.sock`      | ro     | notification broker: posts on the host, click focuses the session (§9)   |
@@ -444,6 +447,20 @@ of the host's `/tmp` used to expose its X11 socket directory, Chrome's `Singleto
 
 **SELinux:** use `--security-opt label=disable` (§6) rather than `:z`/`:Z` mount flags —
 `:Z` would relabel the entire ~75 GB `~/code` tree and mutate host labels. Do not relabel.
+
+**Cloudflare CLI (`cf`):** `~/.config/cloudflare` is mounted whole and **rw**, unlike the
+other credentials. cf keeps its OAuth login there (`config/<profile>.json`) next to the
+profile-to-directory bindings and its preferences, and rewrites the credentials file on
+every token refresh. A read-only or container-private copy would drift from the host's
+and leave one side with a stale refresh token, so host and cages share the one dir; a
+login made on either side is seen by the other, and directory bindings apply in both
+since `~/code` sits at the same path. The host has to keep the login in the plaintext
+file, i.e. sign in with `cf auth login --no-use-keyring`: by default cf encrypts it with
+a key in the OS keyring, which the cage can't reach (§9), and a host with the keyring on
+would also encrypt and delete a plaintext login made in a cage. The cage sets
+`CLOUDFLARE_AUTH_USE_KEYRING=false` so its cf never looks for a keyring. A broker like
+acli's (§9) would keep the tokens out of the cage, but cf has to run inside it: `cf dev`,
+`cf build` and `cf deploy` work on the project tree with the cage's toolchain and ports.
 
 **Version control:** git/jj identity is mounted ro so commits have the right author. **No
 SSH keys / ssh-agent** are forwarded, so non-GitHub ssh-remote pushes won't work — this is
@@ -978,6 +995,7 @@ hook, or shell-prompt customization.
 | `CLAUDE_NO_FORMAT` etc.                          | Wrapper forwards `--env`                                               |
 | Bidirectional port-forward                       | `--network host`                                                       |
 | Auth: docker/npm/nuget/.NET user secrets/gh/MCP  | ro config mounts + shared `~/.claude.json` (MCP) + sidecar for docker  |
+| Auth: Cloudflare (`cf`)                          | rw mount of `~/.config/cloudflare`, plaintext login on the host (§7)   |
 | Auth: acli                                       | host acli broker (bwrap, keyring-only bus) + `acli` shim in image (§9) |
 
 ---

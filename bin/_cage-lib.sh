@@ -660,6 +660,13 @@ _cage_add_mounts() {
   # Context7 CLI (ctx7) OAuth tokens. Just the credentials file (ro), so the dir
   # is the tool's own writable container path for anything else it caches.
   _cage_bind ro "$HOME/.context7/credentials.json" "$CAGE_HOME/.context7/credentials.json"
+  # Cloudflare CLI (cf) login, profiles and their directory bindings. The whole
+  # dir, rw: cf rewrites the credentials on every OAuth token refresh, so a
+  # read-only or container-private copy would drift from the host's and one side
+  # would end up holding a stale refresh token. mkdir so a login made in the cage
+  # reaches the host as well.
+  mkdir -p "$HOME/.config/cloudflare" 2>/dev/null || true
+  _cage_bind rw "$HOME/.config/cloudflare" "$CAGE_HOME/.config/cloudflare"
 
   # The host's CA trust (ro), once enable-mitmproxy has added its CA there, so TLS
   # intercepted by the host's mitmproxy verifies in the cage too (DESIGN §9).
@@ -848,6 +855,9 @@ _cage_add_envs() {
     # /tmp is a tmpfs, so agent scratch (often GBs) would eat RAM. ~/tmp is on
     # disk and bound at the identical path, so host and sidecar see the same files.
     --env "CLAUDE_CODE_TMPDIR=$CAGE_HOME/tmp"
+    # The cage can't reach the host keyring, so cf reads the plaintext
+    # credentials file in the shared ~/.config/cloudflare (DESIGN §7).
+    --env "CLOUDFLARE_AUTH_USE_KEYRING=false"
   )
 
   # nproc and Python's os.cpu_count() report the host's cores, not the --cpus
