@@ -328,6 +328,10 @@ COPY --chown=root:root --chmod=755 etc/wl-paste /usr/local/bin/wl-paste
 # (bin/_cage-acli-broker), so the OAuth tokens stay in the host keyring.
 COPY --chown=root:root --chmod=755 etc/acli /usr/local/bin/acli
 
+# secret-tool stand-in that reaches the host keyring through its broker
+# (bin/_cage-secret-broker), which serves only the Cloudflare CLI's items.
+COPY --chown=root:root --chmod=755 etc/secret-tool /usr/local/bin/secret-tool
+
 # On-demand nested display for headed browsers: asks the host broker
 # (bin/_cage-display-broker) to start a Weston window on the user's desktop, and
 # reports the security keys attached while it's open.
@@ -496,7 +500,8 @@ RUN eval "$(fnm env --shell bash)" \
 # Cloudflare CLI (cf; the package also installs it as `cloudflare`) — latest,
 # into a dedicated /opt/cf prefix (image layer, NOT the /opt/cage volume) so the
 # daily rebuild owns the version. Auth is NOT baked: the wrapper bind-mounts the
-# host ~/.config/cloudflare at runtime (DESIGN §7). `@latest` is spelled out
+# host ~/.config/cloudflare at runtime, and the secret-tool stand-in above gets
+# cf the key to the login in it (DESIGN §7). `@latest` is spelled out
 # because a bare `cf` lets npm fall back to the newest release whose `engines`
 # accept the build's node, which can be a long-outdated one.
 RUN eval "$(fnm env --shell bash)" \

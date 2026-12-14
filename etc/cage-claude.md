@@ -23,9 +23,9 @@ from Claude Code's sandbox; disabling the sandbox won't help.
   must be under `~/code`, `~/code-private` or `~/tmp` (e.g. your scratchpad), not `/tmp`. `acli auth`
   (other than `status`) and `acli rovodev` are refused; if acli says it's logged out,
   ask the user to log in on the host.
-- `cf` (Cloudflare CLI) shares its login with the host through `~/.config/cloudflare`. If
-  it says you're not logged in, ask the user to run `cf auth login --no-use-keyring` on
-  the host; a login kept in the host keyring is invisible here.
+- `cf` (Cloudflare CLI) uses the host's login: `~/.config/cloudflare` is shared, and the
+  cage's `secret-tool` reads cf's key from the host keyring (nothing else in it). If cf
+  says it's not logged in, ask the user to run `cf auth login` on the host.
 
 ## Headed browser (e.g. an SSO sign-in the user completes)
 

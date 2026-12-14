@@ -40,10 +40,10 @@ and rationale.
   it the cage starts with notifications disabled.
 - **`acli`** and **`bwrap`** (`bubblewrap`) on the host for acli in the cage: the cage's
   `acli` runs the host's, sandboxed, with your host login (`DESIGN.md` §9). Log in on the host.
-- Optional: for the Cloudflare CLI (`cf`) in the cage, sign in with
-  `cf auth login --no-use-keyring`, on the host or in a cage. The login lives in
-  `~/.config/cloudflare`, shared by both; the cage can't read one kept in the host keyring
-  (`DESIGN.md` §7).
+- Optional: **`cf`** (Cloudflare CLI) and **`secret-tool`** (`libsecret`) on the host for
+  cf in the cage with your host login: sign in on the host with `cf auth login`. The
+  encrypted login in `~/.config/cloudflare` is shared, and the cage gets its key from the
+  host keyring through a broker that serves nothing else (`DESIGN.md` §7/§9).
 - Optional: **`weston`** (`sudo dnf install weston`) for headed browsers. With it installed
   and a Wayland desktop session, the agent can run `cage-display start` to open a nested
   Weston window on your desktop and show a browser in it (e.g. for an SSO sign-in you

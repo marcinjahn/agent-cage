@@ -431,6 +431,7 @@ Key points:
 | `$XDG_RUNTIME_DIR/agent-cage/notify-<pid>.sock`  | `/run/cage/notify.sock`      | ro     | notification broker: posts on the host, click focuses the session (§9)   |
 | `$XDG_RUNTIME_DIR/agent-cage/clip-<pid>.sock`    | `/run/cage/clipboard.sock`   | ro     | image-only clipboard broker (§9)                                         |
 | `$XDG_RUNTIME_DIR/agent-cage/acli-<pid>.sock`    | `/run/cage/acli.sock`        | ro     | acli broker: runs the host's acli, tokens stay in its keyring (§9)       |
+| `$XDG_RUNTIME_DIR/agent-cage/secret-<pid>.sock`  | `/run/cage/secret.sock`      | ro     | keyring broker: the Cloudflare CLI's keyring items only (§9)             |
 | `$XDG_RUNTIME_DIR/agent-cage/display-<pid>.sock` | `/run/cage/display.sock`     | ro     | on-demand nested display broker (§9; only when `weston` is installed)    |
 | `$XDG_RUNTIME_DIR/agent-cage/display-<pid>/`     | `/run/cage/display`          | ro     | nested Weston's runtime dir: holds only its `wayland-0` socket (§9)      |
 
@@ -449,18 +450,17 @@ of the host's `/tmp` used to expose its X11 socket directory, Chrome's `Singleto
 `:Z` would relabel the entire ~75 GB `~/code` tree and mutate host labels. Do not relabel.
 
 **Cloudflare CLI (`cf`):** `~/.config/cloudflare` is mounted whole and **rw**, unlike the
-other credentials. cf keeps its OAuth login there (`config/<profile>.json`) next to the
-profile-to-directory bindings and its preferences, and rewrites the credentials file on
-every token refresh. A read-only or container-private copy would drift from the host's
-and leave one side with a stale refresh token, so host and cages share the one dir; a
-login made on either side is seen by the other, and directory bindings apply in both
-since `~/code` sits at the same path. The host has to keep the login in the plaintext
-file, i.e. sign in with `cf auth login --no-use-keyring`: by default cf encrypts it with
-a key in the OS keyring, which the cage can't reach (§9), and a host with the keyring on
-would also encrypt and delete a plaintext login made in a cage. The cage sets
-`CLOUDFLARE_AUTH_USE_KEYRING=false` so its cf never looks for a keyring. A broker like
-acli's (§9) would keep the tokens out of the cage, but cf has to run inside it: `cf dev`,
-`cf build` and `cf deploy` work on the project tree with the cage's toolchain and ports.
+other credentials. cf keeps its OAuth login there (`config/<profile>.*`) next to the
+profile-to-directory bindings and its preferences, and rewrites the login file on every
+token refresh. A read-only or container-private copy would drift from the host's and
+leave one side with a stale refresh token, so host and cages share the one dir; a login
+made on either side is seen by the other, and directory bindings apply in both since
+`~/code` sits at the same path. By default cf encrypts the login file with a key it keeps
+in the OS keyring, through `secret-tool`. The cage gets that key, and only that, through
+the keyring broker (§9), so the host login stays in the keyring and nothing is kept in
+plaintext. A broker running cf itself on the host, like acli's, would keep the tokens out
+of the cage, but cf has to run inside it: `cf dev`, `cf build` and `cf deploy` work on the
+project tree with the cage's toolchain and ports.
 
 **Version control:** git/jj identity is mounted ro so commits have the right author. **No
 SSH keys / ssh-agent** are forwarded, so non-GitHub ssh-remote pushes won't work — this is
@@ -818,6 +818,34 @@ would log the host out). Instead the cage never sees the tokens:
 Residual exposure: for the session's lifetime the agent can do in Jira/Confluence whatever
 your account can (as before), but not beyond it.
 
+### Keyring items for the Cloudflare CLI (host broker)
+
+cf encrypts its login file (shared with the host, §7) with a per-profile key it keeps in
+the host keyring, reading and writing it with `secret-tool`. As with acli, the bus filter
+can't narrow `org.freedesktop.secrets` to those items, so the cage gets a broker instead
+of the bus.
+
+- When `secret-tool` is on the host PATH, the wrapper starts a per-session **host broker**
+  (`bin/_cage-secret-broker`, python3) on a `0600` socket under
+  `$XDG_RUNTIME_DIR/agent-cage/`, mounted at `/run/cage/secret.sock`. The image's
+  **`secret-tool`** (`etc/secret-tool` → `/usr/local/bin/secret-tool`) is a shim that
+  sends its arguments and stdin there and relays the answer.
+- The broker runs the host's `secret-tool`, and only for
+  `lookup | store --label=… | clear` on `service cloudflare account <profile>` — the
+  attributes cf addresses its keys by. The command line is rebuilt from those parsed
+  parts; anything else is refused with exit 126, never 1, which callers read as "no such
+  item" and answer by storing a new key.
+- `store` and `clear` are served, not just `lookup`: cf needs them to log in, create a
+  profile and log out from the cage, and they add nothing to what the rw mount of the
+  login file already allows (replacing a key locks the host out of its login just as
+  overwriting the file does).
+- The keyring is touched only when cf runs, not at launch, so a locked keyring prompts
+  for its password then, on the host. The broker watches the wrapper's pid and removes
+  its socket when the session ends.
+
+Residual exposure: the agent can read cf's key and with it the Cloudflare tokens — which
+it has to, to run cf — and nothing else in the keyring.
+
 ### Headed browser display (nested Weston, on demand)
 
 Some flows need the user to see and use the browser the agent drives (an SSO sign-in, a
@@ -995,7 +1023,7 @@ hook, or shell-prompt customization.
 | `CLAUDE_NO_FORMAT` etc.                          | Wrapper forwards `--env`                                               |
 | Bidirectional port-forward                       | `--network host`                                                       |
 | Auth: docker/npm/nuget/.NET user secrets/gh/MCP  | ro config mounts + shared `~/.claude.json` (MCP) + sidecar for docker  |
-| Auth: Cloudflare (`cf`)                          | rw mount of `~/.config/cloudflare`, plaintext login on the host (§7)   |
+| Auth: Cloudflare (`cf`)                          | rw mount of `~/.config/cloudflare` + host keyring broker (§7/§9)       |
 | Auth: acli                                       | host acli broker (bwrap, keyring-only bus) + `acli` shim in image (§9) |
 
 ---
@@ -1031,6 +1059,11 @@ Implement, then verify each of these empirically:
       the host's login; `acli rovodev` and `acli jira auth logout` are refused; a
       `--body-file ~/.ssh/…` path doesn't exist for it; Ctrl+C on a running command stops
       it on the host.
+- [ ] **cf**: after `cf auth login` on the host (keyring storage on), `cf auth whoami` in
+      the cage shows the same account without a prompt; after an hour both sides are still
+      logged in; `secret-tool lookup service cloudflare account default` prints the key
+      and `secret-tool lookup service gh account x` is refused with exit 126; `cf auth
+      logout` in the cage logs the host out too.
 - [ ] **Private `/tmp`**: in the cage `/tmp` is mode 1777 and writable, Claude's scratchpad
       is under `~/tmp/claude-1000` (files appear on both sides), and the host's `/tmp/.X11-unix` and other
       host `/tmp` entries are absent.

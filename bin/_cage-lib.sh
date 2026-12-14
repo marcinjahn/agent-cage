@@ -518,11 +518,12 @@ _cage_add_mounts() {
   # The per-session brokers (bound at the end) take ~0.1 s each to come up, so
   # launch them all now and only wait for their sockets once everything else is
   # assembled.
-  local bus_sock notify_sock clip_sock display_dir acli_sock
+  local bus_sock notify_sock clip_sock display_dir acli_sock secret_sock
   bus_sock="$(_cage_dbus_proxy_launch)" || bus_sock=""
   notify_sock="$(_cage_notify_broker_launch)" || notify_sock=""
   clip_sock="$(_cage_clip_broker_launch)" || clip_sock=""
   acli_sock="$(_cage_acli_broker_launch)" || acli_sock=""
+  secret_sock="$(_cage_secret_broker_launch)" || secret_sock=""
   display_dir="$(_cage_display_broker_launch)" || display_dir=""
 
   # --mount-cwd: bind the current dir (rw) at the same host path so a session can
@@ -664,7 +665,8 @@ _cage_add_mounts() {
   # dir, rw: cf rewrites the credentials on every OAuth token refresh, so a
   # read-only or container-private copy would drift from the host's and one side
   # would end up holding a stale refresh token. mkdir so a login made in the cage
-  # reaches the host as well.
+  # reaches the host as well. The login file is encrypted; its key comes from the
+  # host keyring through the secret broker below.
   mkdir -p "$HOME/.config/cloudflare" 2>/dev/null || true
   _cage_bind rw "$HOME/.config/cloudflare" "$CAGE_HOME/.config/cloudflare"
 
@@ -719,6 +721,14 @@ _cage_add_mounts() {
   if [ -n "$acli_sock" ] && _cage_await_socket "$acli_sock" \
     "acli broker didn't start; acli won't work in this session"; then
     _cage_bind ro "$acli_sock" "/run/cage/acli.sock"
+  fi
+
+  # The host keyring, narrowed to the Cloudflare CLI's items, via a host broker
+  # (the cage's secret-tool is a shim talking to it): cf encrypts its login file
+  # with a key it keeps there (DESIGN §9).
+  if [ -n "$secret_sock" ] && _cage_await_socket "$secret_sock" \
+    "keyring broker didn't start; cf can't read its login in this session"; then
+    _cage_bind ro "$secret_sock" "/run/cage/secret.sock"
   fi
 
   # On-demand nested Weston for headed browsers (DESIGN §9). The dir holds only
@@ -779,6 +789,18 @@ _cage_acli_broker_launch() {
   [ "$CAGE_MOUNT_CWD" = "1" ] && readable+=("$PWD")
   mkdir -p -m 700 "$dir" || return 1
   setsid -f python3 "$(dirname "${BASH_SOURCE[0]}")/_cage-acli-broker" "$sock" "$$" "${readable[@]}" \
+    </dev/null >/dev/null 2>&1 || return 1
+  printf '%s' "$sock"
+}
+
+# Launch the session's keyring broker, echoing its socket path. Like the
+# clipboard broker it watches $$.
+_cage_secret_broker_launch() {
+  command -v python3 >/dev/null && command -v secret-tool >/dev/null || return 1
+  local dir="${XDG_RUNTIME_DIR:-/tmp}/agent-cage"
+  local sock="$dir/secret-$$.sock"
+  mkdir -p -m 700 "$dir" || return 1
+  setsid -f python3 "$(dirname "${BASH_SOURCE[0]}")/_cage-secret-broker" "$sock" "$$" \
     </dev/null >/dev/null 2>&1 || return 1
   printf '%s' "$sock"
 }
@@ -855,9 +877,6 @@ _cage_add_envs() {
     # /tmp is a tmpfs, so agent scratch (often GBs) would eat RAM. ~/tmp is on
     # disk and bound at the identical path, so host and sidecar see the same files.
     --env "CLAUDE_CODE_TMPDIR=$CAGE_HOME/tmp"
-    # The cage can't reach the host keyring, so cf reads the plaintext
-    # credentials file in the shared ~/.config/cloudflare (DESIGN §7).
-    --env "CLOUDFLARE_AUTH_USE_KEYRING=false"
   )
 
   # nproc and Python's os.cpu_count() report the host's cores, not the --cpus
