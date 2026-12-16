@@ -395,6 +395,13 @@ RUN curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs \
     && /home/mnj/.cargo/bin/rustup component add rustfmt clippy rust-analyzer \
     && /home/mnj/.cargo/bin/rustc --version > /home/mnj/.cage-rust-version 2>/dev/null || true
 
+# cargo-nextest (`cargo nextest run`) — upstream's pre-built binary, since
+# `cargo install` would compile it from source on every image rebuild. The 0.9
+# channel follows new releases without crossing a breaking series.
+RUN curl --proto '=https' --tlsv1.2 -fsSL https://get.nexte.st/0.9/linux \
+        | tar -xzf - -C /home/mnj/.cargo/bin \
+    && /home/mnj/.cargo/bin/cargo nextest --version
+
 # Python — interpreter + pip from Fedora's repo (tracks latest 3.x). dnf needs
 # root, so this drops back to USER root and restores USER mnj afterwards.
 USER root
