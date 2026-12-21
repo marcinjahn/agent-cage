@@ -23,6 +23,8 @@ usage:
                              (useful on a slow connection)
   cage [--mount-cwd]         also bind-mount the current dir into the cage, so
                              the shell can run from outside the work roots
+                             (or from agent-cage's own checkout, otherwise
+                             hidden from the cage)
   cage [--kube]              mint short-lived, read-only kubectl tokens for the
                              clusters in ~/.config/agent-cage/kube-contexts and
                              mount them into the shell
@@ -59,6 +61,7 @@ done
 cmd="${1:-shell}"
 case "$cmd" in
 shell)
+  cage_require_visible_cwd
   cage_prefetch_creds
   cage_lazy_pull
   cage_sidecar_ensure || cage_err "continuing without a healthy docker sidecar"

@@ -115,8 +115,15 @@ CAGE_WORK_ROOTS=("$HOME/code" "$HOME/code-private" "$HOME/triage-issues" "$HOME/
 # across those sessions, since Claude Code keys sessions by cwd.
 CAGE_HOME_FALLBACK_DIR="${CAGE_HOME_FALLBACK_DIR:-$HOME/tmp/cage-home}"
 
+# The checkout these wrappers run from. Its bin/ and etc/ run on the host on every
+# launch, so a cage that could write to it could rewrite its own sandbox. It is
+# therefore hidden from the cage, the docker sidecar and the acli sandbox, even
+# when it sits under a work root (DESIGN §2). Only a session launched from inside
+# it with --mount-cwd sees it (_cage_repo_exposed).
+CAGE_REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+
 # Repo-relative assets (the sidecar's subordinate-id map — DESIGN §8).
-CAGE_ETC="$(cd "$(dirname "${BASH_SOURCE[0]}")/../etc" && pwd)"
+CAGE_ETC="$CAGE_REPO/etc"
 
 # Host dirs the docker sidecar bind-mounts (rw, identical path), i.e. the only
 # paths `docker run -v` sources can come from. Besides the work, the user's scratch
@@ -140,18 +147,48 @@ _cage_under_work_root() {
   return 1
 }
 
+# True (0) when the cwd is at or under CAGE_REPO. Compared by physical path, as
+# CAGE_REPO is, so a symlinked route into the checkout counts too.
+_cage_cwd_in_repo() {
+  case "$(pwd -P)/" in "$CAGE_REPO/"*) return 0 ;; esac
+  return 1
+}
+
+# True (0) when this session may see CAGE_REPO: the user launched it from inside
+# the checkout and opted in with --mount-cwd, i.e. to work on agent-cage itself.
+_cage_repo_exposed() {
+  [ "$CAGE_MOUNT_CWD" = "1" ] && _cage_cwd_in_repo
+}
+
+# Die when the cwd is inside CAGE_REPO but the session doesn't get to see it: the
+# cwd would be an empty, read-only dir in the cage.
+cage_require_visible_cwd() {
+  _cage_cwd_in_repo || return 0
+  _cage_repo_exposed && return 0
+
+  cage_err "refusing to run from $PWD"
+  cage_err "  it's inside agent-cage's own checkout ($CAGE_REPO), which is hidden"
+  cage_err "  from the cage — the agent would see an empty directory."
+  cage_err ""
+  cage_err "  To work on agent-cage itself, mount it (read-write) with --mount-cwd:"
+  cage_err "      ${CAGE_INVOKED_AS:-claude-cage} --mount-cwd …"
+  exit 1
+}
+
 # Die unless the cwd is under one of the rw work roots (so -w "$PWD" resolves to a
 # real, mounted dir inside the cage rather than an empty one). --mount-cwd
 # (CAGE_MOUNT_CWD=1) waives this by binding the cwd in on the fly (see
 # _cage_add_mounts), so an outside dir is allowed once the user opts in.
 # Launching from $HOME itself (without --mount-cwd) switches to
-# CAGE_HOME_FALLBACK_DIR instead.
+# CAGE_HOME_FALLBACK_DIR instead. A cwd inside CAGE_REPO needs --mount-cwd even
+# though it may sit under a work root (cage_require_visible_cwd).
 cage_require_workdir() {
   if [ "$PWD" = "$HOME" ] && [ "$CAGE_MOUNT_CWD" != "1" ]; then
     mkdir -p "$CAGE_HOME_FALLBACK_DIR" && cd "$CAGE_HOME_FALLBACK_DIR" ||
       cage_die "can't switch to $CAGE_HOME_FALLBACK_DIR"
     cage_err "started from ~, running in $CAGE_HOME_FALLBACK_DIR"
   fi
+  cage_require_visible_cwd
   _cage_under_work_root "$PWD" && return 0
   [ "$CAGE_MOUNT_CWD" = "1" ] && return 0
 
@@ -597,6 +634,11 @@ _cage_add_mounts() {
   _cage_bind rw "$HOME/.claude" "$CAGE_HOME/.claude"
   _cage_bind rw "$HOME/.claude.json" "$CAGE_HOME/.claude.json"
 
+  # Hide the wrappers' own checkout (see CAGE_REPO): an empty read-only tmpfs
+  # stacked on whichever bind would otherwise expose it.
+  _cage_repo_exposed ||
+    RUN_ARGS+=(--mount "type=tmpfs,destination=$CAGE_REPO,ro,notmpcopyup")
+
   # Scratch space the triage-issue skill clones repos into and writes reports to.
   _cage_bind rw "$HOME/triage-issues" "$CAGE_HOME/triage-issues"
 
@@ -780,15 +822,17 @@ _cage_notify_broker_launch() {
 
 # Launch the session's acli broker, echoing its socket path. Like the clipboard
 # broker it watches $$. The host acli it runs may read only what the cage itself
-# can: the work roots and a --mount-cwd dir.
+# can: the work roots and a --mount-cwd dir, minus CAGE_REPO unless it's exposed.
 _cage_acli_broker_launch() {
   command -v python3 >/dev/null || return 1
   local dir="${XDG_RUNTIME_DIR:-/tmp}/agent-cage"
   local sock="$dir/acli-$$.sock"
-  local readable=("${CAGE_WORK_ROOTS[@]}")
+  local readable=("${CAGE_WORK_ROOTS[@]}") hidden=()
   [ "$CAGE_MOUNT_CWD" = "1" ] && readable+=("$PWD")
+  _cage_repo_exposed || hidden=(--hide "$CAGE_REPO")
   mkdir -p -m 700 "$dir" || return 1
-  setsid -f python3 "$(dirname "${BASH_SOURCE[0]}")/_cage-acli-broker" "$sock" "$$" "${readable[@]}" \
+  setsid -f python3 "$(dirname "${BASH_SOURCE[0]}")/_cage-acli-broker" "$sock" "$$" \
+    "${hidden[@]}" "${readable[@]}" \
     </dev/null >/dev/null 2>&1 || return 1
   printf '%s' "$sock"
 }
@@ -969,12 +1013,15 @@ cage_sidecar_start() {
     mkdir -p -m 700 "$dir" 2>/dev/null || true
     run_extra+=(-v "$dir:$dir:rw")
   done
+  # Always hidden here, even from a session that sees CAGE_REPO: the sidecar is
+  # shared by every session.
+  run_extra+=(--mount "type=tmpfs,destination=$CAGE_REPO,ro,notmpcopyup")
   # testcontainers' databases count toward the same combined cap as the sessions.
   slice="$(_cage_slice)" && run_extra+=(--cgroup-parent="$slice")
 
   # Rootless dind under rootless Podman (DESIGN §8). Mounts ONLY
-  # CAGE_SIDECAR_SHARED_DIRS so a docker bind-mount escape is bounded to the same
-  # surface as the cage.
+  # CAGE_SIDECAR_SHARED_DIRS (minus CAGE_REPO) so a docker bind-mount escape is
+  # bounded to the same surface as the cage.
   #
   # --privileged is REQUIRED here and, under ROOTLESS Podman, does NOT grant
   # root-on-host: the container still runs entirely within the user's namespace
@@ -1044,7 +1091,8 @@ _CAGE_STALE_DEV_MARK="//deleted /dev/"
 # A sidecar created before a dir joined CAGE_SIDECAR_SHARED_DIRS lacks its mount,
 # and one whose host dir was deleted + recreated (e.g. ~/tmp) still
 # holds the old, now-detached dir. Either way docker would silently see an empty
-# dir, so compare inodes with the host.
+# dir, so compare inodes with the host. One created before CAGE_REPO was hidden
+# (or by a different checkout) still exposes it.
 #
 # Runs on every launch, so the health check, the inode reads and the stale-device
 # scan share ONE `podman exec` (each costs 0.1-0.2 s). Returns 2 when the sidecar
@@ -1054,12 +1102,14 @@ _cage_sidecar_check() {
   local dir inodes rc=0
   inodes="$(podman exec "$CAGE_SIDECAR_NAME" sh -c '
     docker info >/dev/null 2>&1 || exit 99
+    [ -z "$(ls -A "$1" 2>/dev/null)" ] || exit 1
+    shift
     stat -c %i "$@" || exit 1
     grep -qF "$0" /proc/self/mountinfo && exit 98
-    exit 0' "$_CAGE_STALE_DEV_MARK" "${CAGE_SIDECAR_SHARED_DIRS[@]}" 2>/dev/null)" || rc=$?
+    exit 0' "$_CAGE_STALE_DEV_MARK" "$CAGE_REPO" "${CAGE_SIDECAR_SHARED_DIRS[@]}" 2>/dev/null)" || rc=$?
   case "$rc" in
   0 | 98) ;;
-  1) return 1 ;; # stat: a shared dir is missing inside the sidecar
+  1) return 1 ;; # CAGE_REPO is exposed, or stat: a shared dir is missing inside the sidecar
   *) return 2 ;; # 99 = daemon down; podman's own 125-127 = not running/absent
   esac
   for dir in "${CAGE_SIDECAR_SHARED_DIRS[@]}"; do
@@ -1084,7 +1134,7 @@ cage_sidecar_ensure() {
   _cage_sidecar_check || rc=$?
   case "$rc" in
   0) return 0 ;;
-  1) cage_err "docker sidecar's shared dirs are missing or stale; recreating…" ;;
+  1) cage_err "docker sidecar's mounts are missing or stale; recreating…" ;;
   3)
     _cage_sidecar_drop_stale_devs && return 0
     cage_err "docker sidecar holds binds of unplugged host devices it couldn't drop; recreating…"

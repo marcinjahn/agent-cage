@@ -34,6 +34,8 @@ OPTIONS:
       --mount-cwd     Allow launching from a directory outside the configured
                       work roots by bind-mounting the current dir into the cage.
                       Without it, launching from outside the roots is refused.
+                      Also required to launch from agent-cage's own checkout,
+                      which is otherwise hidden from the cage.
       --kube          Mint short-lived, read-only kubectl tokens for the
                       clusters listed in ~/.config/agent-cage/kube-contexts and
                       mount them into the cage. Without it, kubectl isn't

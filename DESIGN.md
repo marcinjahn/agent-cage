@@ -48,8 +48,9 @@ notifications, port access, testcontainers).
 
 **Deliberately reachable / destroyable (accepted):**
 
-- `~/code` and `~/code-private` (rw) and agent state in `~/.claude` (rw, _except_ the host-executed scripts —
-  see below). The work and the agent state.
+- `~/code` and `~/code-private` (rw, _except_ agent-cage's own checkout) and agent state in
+  `~/.claude` (rw, _except_ the host-executed scripts) — see below. The work and the agent
+  state.
 - `~/tmp`, including Claude Code's scratchpads in `~/tmp/claude-1000` (rw, shared with the
   host at the identical path) — scratch space, deliberately not isolated so ad-hoc files pass
   between host and cage. Anything another host process drops there is readable/writable by
@@ -72,6 +73,20 @@ notifications, port access, testcontainers).
 **read-only**. These run **on the host** (when you use host Claude), so if the cage could
 rewrite them, an injected prompt could plant code that later executes _outside_ the cage
 as you. Read-only overlays close that door. (See §7.)
+
+**Closed escape path — agent-cage's own checkout (hidden from the cage):** the wrappers,
+brokers and `etc/` assets of this repo run **on the host** on every launch, and the
+checkout lives under a work root (`~/code-private/agent-cage`). A cage that could write it
+could rewrite its own sandbox: the next launch would run whatever it planted. So the
+checkout the wrappers run from (`CAGE_REPO`, resolved from the lib's own location) is
+covered by an empty read-only tmpfs in every session, in the docker sidecar (§8) and in
+the acli sandbox (§9). The one exception is deliberate and explicit: a session launched
+from inside the checkout **with `--mount-cwd`** sees it read-write, for working on
+agent-cage itself (the sidecar keeps it hidden even then, being shared by all sessions).
+Without the flag, launching from inside it is refused. jj workspaces of the repo kept
+elsewhere (`~/code-private/.jj-workspaces/agent-cage`) are ordinary work dirs: the host
+doesn't run them, but their jj/git commands need the main checkout and so only work in a
+session that sees it.
 
 **Closed escape path — host abstract unix sockets (Landlock-scoped):** abstract sockets
 belong to the network namespace, so `--network host` alone would let the cage connect to
@@ -323,6 +338,8 @@ Pseudocode:
    (/home/mnj/code, /home/mnj/code-private, /home/mnj/triage-issues, /home/mnj/tmp),
    else error with
    guidance — unless --mount-cwd, which binds the cwd in on the fly (§7).
+   A cwd inside agent-cage's own checkout is refused without --mount-cwd, work
+   root or not: the checkout is hidden from the cage (§2).
 2. Ensure base image present (lazy pull of :latest, rate-limited; an update downloads
    in the background while this session runs the cached image — §5).
 3. Ensure docker sidecar is up (see §8) — start if missing/unhealthy, else reuse.
@@ -400,6 +417,7 @@ Key points:
 | `~/tmp`                                          | same                         | **rw** | shared scratch dir between host and cage, incl. Claude's scratchpads     |
 | `~/code`                                         | `/home/mnj/code`             | **rw** | the work                                                                 |
 | `~/code-private`                                 | same                         | **rw** | personal projects, a work root like `~/code`                             |
+| (empty tmpfs)                                    | `<repo>`                     | ro     | hides agent-cage's own checkout; absent with `--mount-cwd` from it (§2)  |
 | `~/.claude`                                      | `/home/mnj/.claude`          | **rw** | sessions, history, creds — but with ro overlays below                    |
 | `~/.claude/hooks`                                | same                         | **ro** | host-executed; ro prevents host-escape poisoning (§2)                    |
 | `~/.claude/settings.json`                        | same (file)                  | **ro** | host-executed hook/statusline config; ro (§2)                            |
@@ -645,11 +663,14 @@ daemon's filesystem (a `-v` source anywhere else silently becomes an empty dir t
 temp files for containers needn't be dropped into `~/code`. All are already rw in the cage, and root
 in a nested container maps to uid 1000, so a docker bind-mount escape reaches nothing the
 cage can't already write. Do **not** give the sidecar broader mounts (in particular not all
-of `/tmp`: the sidecar keeps its own rootlesskit state there).
+of `/tmp`: the sidecar keeps its own rootlesskit state there). agent-cage's own checkout
+is covered by an empty read-only tmpfs here as well (§2), for every session: a `-v` source
+inside it resolves to an empty dir.
 
 The wrapper creates these dirs before starting the sidecar and, on every launch, compares
-their inodes with the sidecar's view. A sidecar missing one (created before it was added)
-or holding a detached copy (the host dir was deleted and recreated) is recreated.
+their inodes with the sidecar's view. A sidecar missing one (created before it was added),
+holding a detached copy (the host dir was deleted and recreated) or still exposing
+agent-cage's checkout is recreated.
 
 **Agent instructions:** cage sessions get `etc/cage-claude.md` mounted read-only as Claude
 Code's managed `/etc/claude-code/CLAUDE.md`, which is loaded on top of the user's own
@@ -799,7 +820,8 @@ would log the host out). Instead the cage never sees the tokens:
 - The broker runs the host's `acli` under **`bwrap`**: `/usr`, `/etc` ro; network shared;
   new pid/ipc/uts/user namespaces, `--new-session`, empty env; `$HOME` an empty tmpfs with
   only `~/.config/acli` (rw — acli updates it on token refresh) and the cage's rw work
-  roots (plus a `--mount-cwd` dir) bound **ro**. File flags (`--body-file …`) therefore
+  roots (plus a `--mount-cwd` dir) bound **ro**, with agent-cage's own checkout emptied
+  out whenever the session can't see it (§2). File flags (`--body-file …`) therefore
   reach nothing the cage couldn't already read. Paths only the cage has (its private
   `/tmp`) don't exist there — use the scratchpad under `~/tmp`. The command's cwd is the
   shim's when it's under those dirs, else `$HOME`.

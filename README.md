@@ -120,7 +120,8 @@ lingering: `sudo loginctl enable-linger $USER`.
   and the GitHub Copilot CLI. Built daily and pushed to GHCR.
 - **Wrappers** (`bin/`): `claude-cage` and `cage` share `_cage-lib.sh`, which assembles all
   podman mounts/env/flags, does the rate-limited image pull, and manages the sidecar.
-- **Mounts** (`DESIGN.md` §7): `~/code`, `~/code-private` and `~/.claude` are read-write; the host-executed
+- **Mounts** (`DESIGN.md` §7): `~/code`, `~/code-private` and `~/.claude` are read-write, except
+  agent-cage's own checkout, which is hidden (see **Own checkout** below); the host-executed
   `~/.claude` scripts (`hooks/`, `settings*.json`, `statusline-command.sh`) are overlaid
   **read-only**; credentials (including .NET user secrets), VCS identity, and the nvim
   config/data are read-only.
@@ -192,6 +193,11 @@ being edited, not what `kubectl` could do against the API. Instead:
   same path. If that dir is otherwise mounted read-only (e.g. `~/.config/nvim`), the
   read-write cwd mount takes precedence. The docker sidecar still only sees `~/code`, `~/code-private` and `~/tmp`,
   so testcontainers bind-mounting an ad-hoc cwd won't reach it. (`DESIGN.md` §6/§8)
+- **Own checkout:** the checkout the wrappers run from (e.g. `~/code-private/agent-cage`)
+  runs on the host on every launch, so it's hidden from the cage, the docker sidecar and
+  `acli`: sessions see an empty read-only dir there. To work on agent-cage itself, launch
+  from inside the checkout with `--mount-cwd`; without the flag that launch is refused.
+  The sidecar never sees it. (`DESIGN.md` §2)
 - **Headed browsers:** the nested Weston window shares no clipboard with your desktop, so
   type credentials into it directly. It starts only when the agent asks for it and closes
   with the session; the browser profile is a fresh, throwaway one each time. While it's open,

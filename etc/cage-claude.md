@@ -12,6 +12,11 @@ from Claude Code's sandbox; disabling the sandbox won't help.
 - Most of the home directory is absent or read-only. Writable: `~/code`, `~/code-private`, `~/tmp`, `/tmp`
   and a few tool caches. `/tmp` is private to this session and gone when it
   ends; `~/tmp` is shared with the host.
+- agent-cage's own checkout (`~/code-private/agent-cage`) is hidden on purpose: you, `acli`
+  and `docker` see an empty read-only dir there, unless the user launched the session from
+  inside it with `--mount-cwd` (`docker` doesn't see it even then). jj and git fail in jj
+  workspaces of that repo for the same reason. If you need it, ask the user to relaunch
+  that way.
 - No root: `sudo`/`dnf` won't work. `npm i -g` works and persists; for anything else
   that's missing, tell the user instead of working around it.
 - Networking is the host's: ports you bind are host ports, shared with other sessions.

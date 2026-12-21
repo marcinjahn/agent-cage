@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Host-side acli broker for a cage session (DESIGN §9).
 #
-# Usage: _cage-acli-broker <socket-path> <pid-to-watch> <readable-dir>...
+# Usage: _cage-acli-broker <socket-path> <pid-to-watch> [--hide <dir>]... <readable-dir>...
 #
 # acli keeps its OAuth tokens in the host keyring (Secret Service), which the
 # cage's filtered bus deliberately can't reach. The cage's `acli` is a shim
@@ -11,7 +11,8 @@
 #
 # The host acli runs under bwrap: /usr and /etc read-only, an empty $HOME with
 # only ~/.config/acli (rw) and the <readable-dir>s (ro — dirs the cage can
-# already read, so file flags like --body-file can't reach anything new), and a
+# already read, so file flags like --body-file can't reach anything new; a --hide
+# dir is one the cage can't see inside them, so it's empty here too), and a
 # session bus that only reaches org.freedesktop.secrets. Commands that change
 # the login or run code (`rovodev`) are refused. Exits (killing running
 # commands and the bus proxy, removing the socket) once the watched pid — the
@@ -135,11 +136,14 @@ def bwrap_cmd(argv, cwd):
     cmd += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", home]
     for root in READABLE:
         cmd += ["--ro-bind", root, root]
+    for hidden in HIDDEN:
+        cmd += ["--tmpfs", hidden]
     cmd += ["--bind", config, config]
     if not under(acli, ["/usr"]):
         cmd += ["--ro-bind", acli, acli]
     cmd += ["--dir", runtime, "--ro-bind", bus, f"{runtime}/bus"]
-    cmd += ["--chdir", cwd if under(cwd, READABLE) and os.path.isdir(cwd) else home]
+    visible = under(cwd, READABLE) and not under(cwd, HIDDEN) and os.path.isdir(cwd)
+    cmd += ["--chdir", cwd if visible else home]
     cmd += ["--clearenv"]
     for key, value in {
         "HOME": home,
@@ -262,9 +266,14 @@ def watch():
 
 
 def main():
-    global SOCKET_PATH, WATCH_PID, READABLE
+    global SOCKET_PATH, WATCH_PID, READABLE, HIDDEN
     SOCKET_PATH, WATCH_PID = sys.argv[1], int(sys.argv[2])
-    READABLE = [os.path.realpath(d) for d in sys.argv[3:] if os.path.isdir(d)]
+    dirs = sys.argv[3:]
+    HIDDEN = []
+    while dirs[:1] == ["--hide"]:
+        HIDDEN.append(os.path.realpath(dirs[1]))
+        dirs = dirs[2:]
+    READABLE = [os.path.realpath(d) for d in dirs if os.path.isdir(d)]
     try:
         os.unlink(SOCKET_PATH)
     except FileNotFoundError:
