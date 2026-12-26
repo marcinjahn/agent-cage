@@ -99,6 +99,10 @@ CAGE_DISPLAY="${CAGE_DISPLAY:-1}"
 # keep them out.
 CAGE_FIDO="${CAGE_FIDO:-1}"
 
+# Each session leaves a record on the host of which container it started and where
+# its cgroup is, for host-side tools (DESIGN §6). Set to 0 to write none.
+CAGE_CONTAINER_RECORD="${CAGE_CONTAINER_RECORD:-1}"
+
 # Name the wrapper was invoked as (claude-cage / cage), for use in messages.
 CAGE_INVOKED_AS="${CAGE_INVOKED_AS:-$(basename "$0")}"
 
@@ -382,6 +386,11 @@ cage_build_run_args() {
     cage_err "image predates the mitm-run fix; mitm-run won't work until it's updated (CAGE_FORCE_PULL=1)"
   fi
   _cage_add_mounts
+  # Before _cage_add_envs, which exports GH_TOKEN: the helper must not inherit it.
+  local cidfile
+  if cidfile="$(_cage_container_record_launch)"; then
+    RUN_ARGS+=(--cidfile "$cidfile")
+  fi
   _cage_add_envs
 }
 
@@ -867,6 +876,25 @@ _cage_display_broker_launch() {
     "$ddir.sock" "$$" "$ddir" "$host_wl" "$dir/display-$$.log" "$CAGE_FIDO" \
     </dev/null >/dev/null 2>&1 || return 1
   printf '%s' "$ddir"
+}
+
+# Launch the session's container record writer, echoing the path for podman's
+# --cidfile. Like the clipboard broker it watches $$. No /tmp fallback, as for
+# the display broker.
+_cage_container_record_launch() {
+  [ "$CAGE_CONTAINER_RECORD" = "0" ] && return 1
+  command -v python3 >/dev/null || return 1
+  [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ] || return 1
+  local dir="$XDG_RUNTIME_DIR/agent-cage"
+  mkdir -m 700 "$dir" 2>/dev/null || [ -d "$dir" ] || return 1
+  [ -w "$dir" ] && [ -x "$dir" ] || return 1
+  local cidfile="$dir/container-$$.cid"
+  # Leftovers of an ended process with this pid; podman refuses an existing cidfile.
+  rm -f "$dir/container-$$.json" "$cidfile" 2>/dev/null || return 1
+  [ ! -e "$cidfile" ] && [ ! -L "$cidfile" ] || return 1
+  setsid -f python3 "$(dirname "${BASH_SOURCE[0]}")/_cage-container-record" "$dir" "$$" \
+    </dev/null >/dev/null 2>&1 || return 1
+  printf '%s' "$cidfile"
 }
 
 # Launch the session's filtered D-Bus proxy, echoing its socket path. Like the clipboard

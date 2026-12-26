@@ -406,6 +406,62 @@ Key points:
 - `cage docker {status|stop|reset}` → inspect/stop/recreate the sidecar (rarely needed;
   day-to-day the sidecar is invisible).
 
+### Container record
+
+A host-side tool can find a session's container and its control group without running podman:
+the wrappers leave a small record of each cage they start. The docker sidecar gets none.
+
+- **Place:** `$XDG_RUNTIME_DIR/agent-cage/container-<wrapper pid>.json`, mode `0600`, one JSON
+  object in UTF-8 of at most 4096 bytes. There is no `/tmp` fallback. The wrapper's pid is
+  also podman's, because the wrapper ends in `exec podman run`.
+
+  ```json
+  {
+    "version": 1,
+    "wrapperPid": 48211,
+    "wrapperStartTicks": 1234567,
+    "containerId": "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0",
+    "cgroupPath": "/user.slice/user-1000.slice/user@1000.service/agentcage.slice/libpod-0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0.scope"
+  }
+  ```
+
+  | Field               | Meaning                                                                         |
+  | ------------------- | ------------------------------------------------------------------------------- |
+  | `version`           | version of this format                                                          |
+  | `wrapperPid`        | the wrapper's pid, the same number as in the file's name                        |
+  | `wrapperStartTicks` | field 22 of `/proc/<pid>/stat` (clock ticks since boot), which `exec` keeps     |
+  | `containerId`       | the full container id, 64 lowercase hexadecimal digits                          |
+  | `cgroupPath`        | podman's `State.CgroupPath` as printed, starting with `/`, from the cgroup root |
+
+- **Versions:** a reader takes only a version it knows and ignores fields it does not know.
+  A field may be added without a new version; the version is raised when a field's meaning
+  changes.
+- **How it is made:** the wrapper adds `--cidfile …/container-<wrapper pid>.cid` to
+  `podman run` and starts `bin/_cage-container-record` (python3), detached. The cid file is
+  internal, not part of the format. The path is asked from podman rather than put together
+  from the id, because the slice can be left out and the name depends on podman's cgroup
+  manager.
+- **When:** the helper reads the cid file every 0.5 s, waiting with no time limit while it is
+  missing, empty or a partial id (1 to 63 lowercase hexadecimal digits); any other content
+  that is not a full id means no record. It then asks podman, one call lasting at most 5 s,
+  and tries again for at most 30 s in all. A launch never waits for the record and does not
+  fail because of it.
+- **Clean-up:** once the wrapper is gone, the helper removes the record only if it can be read
+  and its `wrapperStartTicks` is the helper's own number, so a late helper never deletes a
+  newer wrapper's record. It removes the cid file only if no process at all has the wrapper's
+  pid; if the pid is in use again, the file stays. podman normally removes the cid file
+  itself, together with the container.
+- **Stale records:** a killed helper leaves the record until logout, reboot, or a wrapper
+  with the same pid. A reader compares `wrapperStartTicks` with the process's own. When the
+  container has ended, the cgroup's directory is gone.
+- **Not forgeable from a cage:** `$XDG_RUNTIME_DIR/agent-cage/` is never mounted into a cage
+  (only single sockets and the display directory are), so a cage cannot write a record that
+  names another container. Known limit: a cage started with `--mount-cwd` from inside the
+  runtime directory.
+- **One limit for a launch:** if the runtime directory fills up between the wrapper's check
+  and podman's write of the cid file, that `podman run` can fail. `CAGE_CONTAINER_RECORD=0`
+  avoids it.
+
 ---
 
 ## 7. Mounts & volumes
@@ -452,6 +508,8 @@ Key points:
 | `$XDG_RUNTIME_DIR/agent-cage/secret-<pid>.sock`  | `/run/cage/secret.sock`      | ro     | keyring broker: the Cloudflare CLI's keyring items only (§9)             |
 | `$XDG_RUNTIME_DIR/agent-cage/display-<pid>.sock` | `/run/cage/display.sock`     | ro     | on-demand nested display broker (§9; only when `weston` is installed)    |
 | `$XDG_RUNTIME_DIR/agent-cage/display-<pid>/`     | `/run/cage/display`          | ro     | nested Weston's runtime dir: holds only its `wayland-0` socket (§9)      |
+
+The two `container-<pid>` files in `$XDG_RUNTIME_DIR/agent-cage/` are not mounted (§6).
 
 **`/tmp`:** nothing from the host's `/tmp` is shared. The cage's `/tmp` is the image's own
 directory (root-owned, mode 1777) in the `--rm` container's writable layer: private to the
@@ -1130,6 +1188,10 @@ Implement, then verify each of these empirically:
       note the residual circuit-breaker prompts for `.git`/`.claude` writes.
 - [ ] **Claude version** in image vs host stays compatible across the daily rebuild.
 - [ ] **Image pull rate-limiting** in the wrapper keeps launches fast.
+- [ ] **Container record** (§6): for a new session the record appears, names the session's
+      container and cgroup, and is gone after the session; a leftover under the same pid does
+      not stop a launch; with no runtime directory, an `agent-cage/` that cannot be written,
+      or a leftover that cannot be removed, there is no record and a normal launch.
 
 ---
 
@@ -1144,6 +1206,8 @@ agent-cage/
   bin/
     claude-cage              # primary wrapper (§6)
     cage                     # shell + `cage docker {status,stop,reset}` (§6)
+    _cage-container-record   # host helper: writes each session's container record (§6)
+  tests/                     # `just test`: the container record, with a stand-in podman
   README.md                  # install: put bin/ on PATH; one-time host setup
 ```
 

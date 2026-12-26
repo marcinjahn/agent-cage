@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+# Host-side writer of the container record of a cage session (DESIGN §6).
+#
+# Usage: _cage-container-record <directory> <pid-to-watch>
+#          [--pause S] [--call-timeout S] [--give-up-after S] [--proc DIR]
+#
+# Waits for podman's --cidfile, asks podman for the container's cgroup and writes
+# both to <directory>/container-<pid>.json for host-side tools. Removes the record
+# once the watched pid — the wrapper, which execs into podman — is gone. Every
+# failure just means there is no record.
+
+import argparse
+import json
+import os
+import re
+import signal
+import subprocess
+import tempfile
+import time
+
+FULL_ID = re.compile(rb"[0-9a-f]{64}")
+PARTIAL_ID = re.compile(rb"[0-9a-f]{0,63}")
+MAX_RECORD_BYTES = 4096
+
+
+def read_start_ticks(proc, pid):
+    try:
+        with open(f"{proc}/{pid}/stat", "rb") as stat:
+            line = stat.read()
+        # Field 22. The command name (field 2) may hold spaces and brackets, so
+        # count from its last ")".
+        return int(line.rsplit(b")", 1)[1].split()[19])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def wait_for_id(cid_path, lives, pause):
+    while lives():
+        try:
+            with open(cid_path, "rb") as cid_file:
+                text = cid_file.read(MAX_RECORD_BYTES).rstrip()
+        except FileNotFoundError:
+            text = b""
+        except OSError:
+            return None
+        if FULL_ID.fullmatch(text):
+            return text.decode()
+        if not PARTIAL_ID.fullmatch(text):
+            return None
+        time.sleep(pause)
+    return None
+
+
+def inspect_cgroup_path(container_id, timeout):
+    command = ["podman", "container", "inspect", "--format", "{{.State.CgroupPath}}"]
+    try:
+        # podman can leave a child holding the output pipe, so the timeout has to
+        # kill the whole process group.
+        with subprocess.Popen(
+            [*command, container_id],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        ) as podman:
+            try:
+                output = podman.communicate(timeout=timeout)[0]
+            except subprocess.TimeoutExpired:
+                os.killpg(podman.pid, signal.SIGKILL)
+                return None
+        path = output.decode().removesuffix("\n")
+    except (OSError, UnicodeDecodeError):
+        return None
+    if podman.returncode != 0 or not path.startswith("/") or "\n" in path:
+        return None
+    return path
+
+
+def ask_cgroup_path(container_id, lives, args):
+    deadline = time.monotonic() + args.give_up_after
+    while lives():
+        left = deadline - time.monotonic()
+        if left <= 0:
+            break
+        path = inspect_cgroup_path(container_id, min(args.call_timeout, left))
+        if path is not None:
+            return path
+        time.sleep(args.pause)
+    return None
+
+
+def write_record(path, record):
+    data = json.dumps(record).encode()
+    if len(data) > MAX_RECORD_BYTES:
+        return
+    temporary = None
+    try:
+        fd, temporary = tempfile.mkstemp(dir=os.path.dirname(path), suffix=".tmp")
+        with os.fdopen(fd, "wb") as file:
+            file.write(data)
+        os.replace(temporary, path)
+    except OSError:
+        if temporary is not None:
+            remove(temporary)
+
+
+def recorded_start_ticks(path):
+    try:
+        with open(path, "rb") as file:
+            return json.loads(file.read(MAX_RECORD_BYTES))["wrapperStartTicks"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def remove(path):
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("directory")
+    parser.add_argument("pid", type=int)
+    parser.add_argument("--pause", type=float, default=0.5)
+    parser.add_argument("--call-timeout", type=float, default=5)
+    parser.add_argument("--give-up-after", type=float, default=30)
+    parser.add_argument("--proc", default="/proc")
+    args = parser.parse_args()
+
+    start_ticks = read_start_ticks(args.proc, args.pid)
+    if start_ticks is None:
+        return
+
+    def lives():
+        return read_start_ticks(args.proc, args.pid) == start_ticks
+
+    base = os.path.join(args.directory, f"container-{args.pid}")
+    record_path, cid_path = f"{base}.json", f"{base}.cid"
+
+    container_id = wait_for_id(cid_path, lives, args.pause)
+    if container_id is not None:
+        cgroup_path = ask_cgroup_path(container_id, lives, args)
+        if cgroup_path is not None:
+            write_record(
+                record_path,
+                {
+                    "version": 1,
+                    "wrapperPid": args.pid,
+                    "wrapperStartTicks": start_ticks,
+                    "containerId": container_id,
+                    "cgroupPath": cgroup_path,
+                },
+            )
+
+    while lives():
+        time.sleep(args.pause)
+
+    # A newer wrapper may have the same pid by now: leave its files alone.
+    if recorded_start_ticks(record_path) == start_ticks:
+        remove(record_path)
+    if not os.path.exists(f"{args.proc}/{args.pid}"):
+        remove(cid_path)
+
+
+if __name__ == "__main__":
+    main()

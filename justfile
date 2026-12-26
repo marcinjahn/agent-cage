@@ -16,6 +16,10 @@ build:
     # replaying a stale cached layer (see the Dockerfile comment).
     podman build --format docker --build-arg CACHEBUST=$(date +%s) -t {{image}} .
 
+# Run the automated tests (needs no podman).
+test:
+    python3 -m unittest discover -s tests
+
 # Install/enable the systemd --user timer that keeps the base image fresh.
 install-autopull:
     bin/cage-autopull install

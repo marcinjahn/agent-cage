@@ -132,6 +132,9 @@ lingering: `sudo loginctl enable-linger $USER`.
 - **Cage instructions:** `etc/cage-claude.md` is mounted read-only as Claude Code's managed
   `/etc/claude-code/CLAUDE.md`, telling cage sessions (and only them) about the environment's
   quirks. Changes apply on the next launch.
+- **Container record** (`DESIGN.md` §6): each session writes a small file in
+  `$XDG_RUNTIME_DIR/agent-cage/` naming its container and cgroup, so that host-side tools can
+  find them without running podman.
 
 ## Kubernetes access (optional, read-only, opt-in)
 
@@ -160,20 +163,21 @@ being edited, not what `kubectl` could do against the API. Instead:
 
 ## Configuration (env vars)
 
-| Var                    | Default                                | Purpose                                                                                |
-| ---------------------- | -------------------------------------- | -------------------------------------------------------------------------------------- |
-| `CAGE_IMAGE`           | `ghcr.io/marcinjahn/agent-cage:latest` | base image reference                                                                   |
-| `CAGE_MEMORY`          | `8g`                                   | per-session memory cap; Node's heap limit (`NODE_OPTIONS`) is set to half of it        |
-| `CAGE_CPUS`            | `6`                                    | per-session CPU cap; `nproc`/Python report it via `OMP_NUM_THREADS`/`PYTHON_CPU_COUNT` |
-| `CAGE_TOTAL_MEMORY`    | `22G`                                  | `MemoryHigh` of `agentcage.slice`, shared by all sessions + the docker sidecar         |
-| `CAGE_TOTAL_CPUS`      | `12`                                   | `CPUQuota` (in CPUs) of `agentcage.slice`                                              |
-| `CAGE_PIDS`            | `16384`                                | per-session cap on processes + threads (`-1` = unlimited)                              |
-| `CAGE_PULL_INTERVAL`   | `86400`                                | min seconds between `:latest` checks (`0` = every launch; `--update` forces one)       |
-| `CAGE_NO_PULL`         | `0`                                    | `1` skips the registry check and runs the cached image as-is (`--no-update`)           |
-| `CAGE_KUBE_TOKEN_TTL`  | `1h`                                   | validity of the minted read-only kubectl tokens (`--kube`)                             |
-| `CAGE_SIDECAR_STORAGE` | _(unset)_                              | set to `vfs` if fuse-overlayfs is absent                                               |
-| `CAGE_DISPLAY`         | `1`                                    | `0` gives sessions no display broker, so `cage-display` can't open a window            |
-| `CAGE_FIDO`            | `1`                                    | `0` keeps security keys out of the cage while the `cage-display` window is open        |
+| Var                     | Default                                | Purpose                                                                                |
+| ----------------------- | -------------------------------------- | -------------------------------------------------------------------------------------- |
+| `CAGE_IMAGE`            | `ghcr.io/marcinjahn/agent-cage:latest` | base image reference                                                                   |
+| `CAGE_MEMORY`           | `8g`                                   | per-session memory cap; Node's heap limit (`NODE_OPTIONS`) is set to half of it        |
+| `CAGE_CPUS`             | `6`                                    | per-session CPU cap; `nproc`/Python report it via `OMP_NUM_THREADS`/`PYTHON_CPU_COUNT` |
+| `CAGE_TOTAL_MEMORY`     | `22G`                                  | `MemoryHigh` of `agentcage.slice`, shared by all sessions + the docker sidecar         |
+| `CAGE_TOTAL_CPUS`       | `12`                                   | `CPUQuota` (in CPUs) of `agentcage.slice`                                              |
+| `CAGE_PIDS`             | `16384`                                | per-session cap on processes + threads (`-1` = unlimited)                              |
+| `CAGE_PULL_INTERVAL`    | `86400`                                | min seconds between `:latest` checks (`0` = every launch; `--update` forces one)       |
+| `CAGE_NO_PULL`          | `0`                                    | `1` skips the registry check and runs the cached image as-is (`--no-update`)           |
+| `CAGE_KUBE_TOKEN_TTL`   | `1h`                                   | validity of the minted read-only kubectl tokens (`--kube`)                             |
+| `CAGE_SIDECAR_STORAGE`  | _(unset)_                              | set to `vfs` if fuse-overlayfs is absent                                               |
+| `CAGE_DISPLAY`          | `1`                                    | `0` gives sessions no display broker, so `cage-display` can't open a window            |
+| `CAGE_FIDO`             | `1`                                    | `0` keeps security keys out of the cage while the `cage-display` window is open        |
+| `CAGE_CONTAINER_RECORD` | `1`                                    | `0` writes no container record                                                         |
 
 ## Notes & limitations
 
@@ -215,3 +219,5 @@ being edited, not what `kubectl` could do against the API. Instead:
 After standing this up, work through the empirical checklist in `DESIGN.md` §13 (rootless
 docker, testcontainers, formatting parity, `.nvmrc` switching, notifications, session
 sharing, the read-only overlay, VCS, SELinux, TZ, etc.).
+
+`just test` runs the automated test of the container record; it needs no podman.
